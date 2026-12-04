@@ -6,6 +6,8 @@ where "version" tracks the mod (not the game).
 
 ## [Unreleased]
 
+## [0.1.9] — 2026-12-04
+
 ### Fixed
 - Hook thread safety: the two-hand "active" flag was one global shared by every game thread and
   written outside the lock, so one thread could apply the gunstock based on the other thread's
