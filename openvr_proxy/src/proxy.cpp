@@ -1,13 +1,11 @@
-// openvr_api.dll proxy for Borderlands 2 VR  (Route A - "Evening 1", logging only)
+// openvr_api.dll proxy for Borderlands 2 VR - the "carrier" (see docs/ARCHITECTURE.md)
 //
 // What it does:
-//   * every export is forwarded to the real DLL, renamed to openvr_api_orig.dll
-//     (10 of them are pure linker forwarders, see proxy.def)
-//   * VR_InitInternal / VR_GetGenericInterface / VR_ShutdownInternal are
-//     implemented here so we can log what the game asks SteamVR for
-//
-// Nothing is modified yet - this build only records. It answers "which
-// interface + which call does the game use to read the controller poses?".
+//   * every OpenVR export is forwarded to the real DLL, renamed to openvr_api_orig.dll,
+//     through explicit wrappers below (MSVC .def forwarders fail to link, LNK2001)
+//   * logs what the game asks the OpenVR runtime for, plus module snapshots
+//   * starts the payload thread (InstallOvrHookThread in ovrhook.cpp), which hooks the
+//     Oculus runtime and does the actual smoothing / two-hand grip
 //
 // Build: x64 MSVC, see build.bat.  Output: openvr_api.dll
 
@@ -45,37 +43,31 @@ static void LogOpen() {
     }
 }
 
-static void Log(const char* fmt, ...) {
+static void VLog(const char* fmt, va_list ap) {
     if (!g_log) return;
     EnterCriticalSection(&g_cs);
     FILE* f = g_log;                       // local copy: DETACH may close it while we log
     if (f) {
         SYSTEMTIME st; GetLocalTime(&st);
         fprintf(f, "[%02d:%02d:%02d.%03d] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-        va_list ap; va_start(ap, fmt);
         vfprintf(f, fmt, ap);
-        va_end(ap);
         fputc('\n', f);
         fflush(f);
     }
     LeaveCriticalSection(&g_cs);
 }
 
+static void Log(const char* fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    VLog(fmt, ap);
+    va_end(ap);
+}
+
 // used by the ovr hook payload (ovrhook.cpp)
 void Bl2Log(const char* fmt, ...) {
-    if (!g_log) return;
-    EnterCriticalSection(&g_cs);
-    FILE* f = g_log;                       // local copy: DETACH may close it while we log
-    if (f) {
-        SYSTEMTIME st; GetLocalTime(&st);
-        fprintf(f, "[%02d:%02d:%02d.%03d] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-        va_list ap; va_start(ap, fmt);
-        vfprintf(f, fmt, ap);
-        va_end(ap);
-        fputc('\n', f);
-        fflush(f);
-    }
-    LeaveCriticalSection(&g_cs);
+    va_list ap; va_start(ap, fmt);
+    VLog(fmt, ap);
+    va_end(ap);
 }
 
 // ------------------------------------------------------------- real DLL -----

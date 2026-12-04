@@ -8,9 +8,11 @@
 // Build + run:  tests\run_tests.bat
 #include "ovrhook.cpp"      // brings windows.h, MinHook.h, filters.h with it
 #include "test_util.h"
+#include "../tools/imguipanel/profiles.h"   // the panel's presets, checked against the shipped ini
 #include <cstdarg>
 #include <cstring>
 #include <thread>
+#include <atomic>
 
 // ---------------- stubs (replace proxy.cpp + the real MinHook) ----------------
 static char g_log[64][300];
@@ -44,7 +46,7 @@ extern "C" MH_STATUS WINAPI MH_CreateHook(LPVOID pTarget, LPVOID pDetour, LPVOID
 extern "C" MH_STATUS WINAPI MH_EnableHook(LPVOID pTarget) { (void)pTarget; return g_mhEnableRc; }
 
 // ---------------- fake runtime plumbing ----------------
-static ovrTrackingState g_feed;    // what the fake "runtime" hands to the hook
+static thread_local ovrTrackingState g_feed;   // what the fake "runtime" hands to the hook (per thread)
 static ovrTrackingState g_outBuf;  // the buffer the hook writes through
 
 static void* FakeTramp(void* retbuf, void*, double, unsigned char) {
@@ -75,7 +77,7 @@ static void ResetCfg() {
 static void ResetGlobals() {
     ResetCfg();
     g_trigger1000 = 0; g_trigOff1000 = 0; g_grip1000 = 0; g_btnTrig1000 = 0;
-    g_pollRcGun = -999; g_twoHandActive = 0; g_session = nullptr;
+    g_pollRcGun = -999; g_session = nullptr;
     g_dumpedInput = false; g_dumped = false;
     LogClear();
 }
@@ -277,6 +279,56 @@ int main() {
         LoadCfg();
         CHECK(g_cfg.enabled == 7);                      // untouched
     }
+    Section("Defaults: one source - DefaultCfg() == the shipped ini == the panel's Default profile");
+    {
+        static auto SameCfg = [](const Cfg& a, const Cfg& b) -> bool {
+            return a.enabled == b.enabled && a.log == b.log && a.logFrames == b.logFrames &&
+                   a.smoothHands == b.smoothHands && a.smoothHead == b.smoothHead &&
+                   a.minCutoff == b.minCutoff && a.beta == b.beta && a.derivCutoff == b.derivCutoff &&
+                   a.minCutoffRot == b.minCutoffRot && a.betaRot == b.betaRot && a.predictMs == b.predictMs &&
+                   a.triggerGate == b.triggerGate && a.triggerThreshold == b.triggerThreshold &&
+                   a.zoomMult == b.zoomMult && a.zoomMultRot == b.zoomMultRot && a.zoomHand == b.zoomHand &&
+                   a.stockCutoff == b.stockCutoff && a.stockBeta == b.stockBeta && a.stockZoomMult == b.stockZoomMult &&
+                   a.twohand == b.twohand && a.twohandGate == b.twohandGate && a.gunHand == b.gunHand &&
+                   a.axisIndex == b.axisIndex && a.twohandButton == b.twohandButton && a.twohandHand == b.twohandHand &&
+                   a.twohandMinDist == b.twohandMinDist && a.twohandMaxDist == b.twohandMaxDist &&
+                   a.twohandBlend == b.twohandBlend &&
+                   a.thMinCutoff == b.thMinCutoff && a.thBeta == b.thBeta &&
+                   a.thMinCutoffRot == b.thMinCutoffRot && a.thBetaRot == b.thBetaRot &&
+                   a.catchPos == b.catchPos && a.catchRot == b.catchRot && a.perThread == b.perThread;
+        };
+        // a key-less (but readable) ini must yield exactly the defaults
+        FILE* fp = fopen(kTmpIni, "wb");
+        CHECK(fp != nullptr);
+        fputs("; nothing but a comment\n", fp);
+        fclose(fp);
+        strcpy(g_ini, kTmpIni);
+        g_cfg = Cfg();
+        LoadCfg();
+        CHECK(SameCfg(g_cfg, DefaultCfg()));
+        // the shipped ini must say the same thing (tests run from the repo root)
+        static const char* kShippedIni = "openvr_proxy/bl2vr_grip.ini";
+        strcpy(g_ini, kShippedIni);
+        g_cfg = Cfg();
+        LoadCfg();
+        CHECK(SameCfg(g_cfg, DefaultCfg()));
+        g_cfg = DefaultCfg();
+        CHECK(SameCfg(g_cfg, DefaultCfg()));            // the hook starts from the defaults too
+        // and the panel's "Default" profile is the shipped ini, verbatim
+        IniFile shipped;
+        CHECK(shipped.Load(kShippedIni));
+        CHECK(strcmp(kProfiles[0].name, "Default") == 0);
+        CHECK(ProfileMatches(shipped, kProfiles[0]));
+        ResetCfg();
+    }
+    Section("Panel IniFile: ';' and '#' comment lines are not keys (same rule as IniGet)");
+    {
+        IniFile ini;
+        ini.raw = "; beta = 99\n  # beta = 88\nbeta = 2.0\n";
+        CHECK(ini.Parse());
+        CHECK(ini.vals.size() == 1);
+        CHECK(ini.Get("beta", "") == "2.0");
+    }
     // ---------------- quaternion maths ----------------
     static auto AxisQ = [](float* q, double ax, double ay, double az, double deg) {
         const double h = deg * kPi / 180.0 / 2.0;
@@ -410,7 +462,7 @@ int main() {
         CHECK_NEAR(barrel[2], 0.0, 1e-3);
         CHECK(st.HandPoses[1].ThePose.Position.x == 0.0f); // positions untouched
         CHECK(st.HandPoses[0].ThePose.Position.x == 0.3f);
-        CHECK(g_bestAxis == 0);                            // +x matched against identity orientation
+        CHECK(F.bestAxis == 0);                            // +x matched against identity orientation
     }
     Section("ApplyStock: degenerate inputs are safe (coincident hands, partial blend)");
     {
@@ -648,7 +700,7 @@ int main() {
         SetHand(g_feed, 1, 0, 0, 0);                         // gun (right) at origin
         SetHand(g_feed, 0, 0.3f, 0, 0);                      // offhand at +x
         ovrTrackingState* out = CallHook(ses, 1.0);
-        CHECK(g_twoHandActive == 1);
+        CHECK(g_state.twoHandActive);                         // shared state in the tests
         float q[4] = { out->HandPoses[1].ThePose.Orientation.x, out->HandPoses[1].ThePose.Orientation.y,
                        out->HandPoses[1].ThePose.Orientation.z, out->HandPoses[1].ThePose.Orientation.w };
         float barrel[3];
@@ -673,6 +725,36 @@ int main() {
         SetHand(g_feed, 1, 0.5f, 0, 0);                      // totally different pose
         ovrTrackingState* out = CallHook(ses2, 2.0);
         CHECK(out->HandPoses[1].ThePose.Position.x == 0.5f); // fresh state -> exact passthrough
+    }
+    Section("Hook: two threads at once - one thread's two-hand state never leaks into the other");
+    {
+        // Thread A holds the hands 0.3 m apart (stock engages), thread B holds them 2 m apart
+        // (beyond twohand_max_dist, never engages). B's gun hand must therefore never be
+        // rotated by the stock solve, whatever A is doing at the same moment.
+        for (int perThread = 0; perThread <= 1; perThread++) {
+            ResetGlobals();
+            g_cfg.log = 0;
+            g_cfg.twohand = 1;
+            g_cfg.twohandGate = 0;                           // always on when in range
+            g_cfg.perThread = perThread;
+            void* ses = FreshSession();
+            std::atomic<int> rotatedInB(0);
+            auto run = [&](float offX, bool isB) {
+                FeedClear();
+                SetHand(g_feed, 1, 0, 0, 0);
+                SetHand(g_feed, 0, offX, 0, 0);
+                ovrTrackingState out;
+                for (int i = 0; i < 20000; i++) {
+                    Hook_GetTrackingState(&out, ses, 1.0 + i * 0.01, 0);
+                    if (isB && std::fabs(out.HandPoses[1].ThePose.Orientation.w - 1.0f) > 1e-4f) rotatedInB++;
+                }
+            };
+            std::thread a([&]() { run(0.3f, false); });
+            std::thread b([&]() { run(2.0f, true); });
+            a.join(); b.join();
+            CHECK(rotatedInB.load() == 0);
+        }
+        ResetGlobals();
     }
     Section("Hook: null buffer is rejected safely");
     {

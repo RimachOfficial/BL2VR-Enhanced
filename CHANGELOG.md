@@ -6,6 +6,26 @@ where "version" tracks the mod (not the game).
 
 ## [Unreleased]
 
+### Fixed
+- Hook thread safety: the two-hand "active" flag was one global shared by every game thread and
+  written outside the lock, so one thread could apply the gunstock based on the other thread's
+  hand distance. Head smoothing and the jitter/axis diagnostics also ran outside the lock. The
+  whole hook body now runs under `g_fcs` and the flag lives in each caller's `FilterState`.
+  A new two-thread test reproduces the old bug and passes now.
+- Defaults: the built-in config disagreed with itself depending on whether the ini loaded
+  (`zoom_hand`, the two-hand profile, `zoom_mult_rot`, `gun_hand`). `DefaultCfg()` is now the
+  only source; a test checks it equals the shipped ini and the panel's Default profile.
+- Panel: `;`/`#` comment lines containing `=` are no longer parsed as keys (the mod's own parser
+  already skipped them).
+- Docs: `per_thread_filters` is documented as default 1 everywhere, the Oculus struct sizes in
+  ARCHITECTURE.md are corrected (88 / 312 bytes), and README's `zoom_hand` default reads `gun`,
+  which is what the mod actually does.
+
+### Changed
+- `Hook_GetTrackingState` split into named steps (`ReadGates`, `PickHandProfile`,
+  `SmoothHands`, `UpdateStock`, `SmoothHead`, log helpers); one shared logger in `proxy.cpp`;
+  magic numbers named. No behaviour change beyond the fixes above.
+
 ## [0.1.8] — 2026-10-26
 
 ### Added

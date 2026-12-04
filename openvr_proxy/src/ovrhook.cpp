@@ -68,21 +68,41 @@ struct Cfg {
     // catch-up: extra stiffness per metre / per radian of lag, used only by the HEAVY profiles
     // (trigger held or two-hand active). 0 = off = old behaviour.
     double catchPos, catchRot;
-    // 0 = one shared filter state (validated default). 1 = one state per calling thread, so
-    // threads that ask for poses at different absTime never mix prediction timelines.
+    // 1 = one filter state per calling thread, so threads that ask for poses at different
+    // absTime never mix prediction timelines (see FilterState). 0 = one shared state.
     int    perThread;
 };
-static Cfg  g_cfg = { 1, 1, 150, 1, 0, 4.5, 2.0, 6.0, 3.0, 1.5, 0.0, 1, 0.25, 2.0, 1.5,
-                      2 /*zoomHand: 0=gun,1=offhand,2=either*/, 2.5, 2.0, 2.5,
-                      1, 1, 0 /*gunHand: 0=left,1=right*/, 5 /*-z*/, 0 /*twohandButton: 0=grip,1=trigger*/,
-                      0 /*twohandHand: 0=offhand,1=gun hand*/,
-                      0.12, 0.75, 1.0,
-                      0, 0, 0, 0,   // two-hand filter override: 0 = use the base/zoom profile
-                      0.0, 0.0,     // catchup: 0 = off
-                      1 };          // perThread: 1 = one filter state per calling thread (measurably required
-                                    // on the tested setup: the game polls from 2 threads whose absTime values
-                                    // are offset ~1 frame, so a shared state sees the pose step backwards
-                                    // on ~half of all calls and the velocity estimate explodes)
+
+// The ONE place the defaults live. LoadCfg uses these for every key missing from the ini,
+// and they equal the shipped bl2vr_grip.ini (tests/test_ovrhook.cpp checks that, and that
+// the panel's "Default" profile matches too). Change a default here AND in the shipped ini.
+static Cfg DefaultCfg() {
+    Cfg d;
+    d.enabled = 1; d.log = 1; d.logFrames = 150; d.smoothHands = 1; d.smoothHead = 0;
+    d.minCutoff = 4.5; d.beta = 2.0;
+    d.derivCutoff = 6.0;                // deliberately high: movement onset reacts at once
+    d.minCutoffRot = 3.0; d.betaRot = 1.5; d.predictMs = 0.0;
+    d.triggerGate = 1;
+    d.triggerThreshold = 0.25;          // low on purpose: the documented fix for the dead gate
+    d.zoomMult = 2.0; d.zoomMultRot = 1.5;
+    d.zoomHand = 0;                     // 0 = gun, 1 = offhand, 2 = either
+    d.stockCutoff = 2.5; d.stockBeta = 2.0; d.stockZoomMult = 2.5;
+    d.twohand = 1; d.twohandGate = 1;
+    d.gunHand = 0;                      // 0 = left, 1 = right
+    d.axisIndex = 5;                    // -z
+    d.twohandButton = 0;                // 0 = grip, 1 = trigger
+    d.twohandHand = 0;                  // 0 = offhand, 1 = gun hand
+    d.twohandMinDist = 0.12; d.twohandMaxDist = 0.75; d.twohandBlend = 1.0;
+    d.thMinCutoff = 3.0; d.thBeta = 2.2; d.thMinCutoffRot = 2.0; d.thBetaRot = 1.5;
+    d.catchPos = 0.0; d.catchRot = 0.0;
+    // Measured on the tested setup: the game polls from 2 threads whose absTime values are
+    // offset ~1 frame, so a shared state sees the pose step BACKWARDS on ~half of all calls -
+    // the raw derivative then reports tens of m/s of fake velocity and the adaptive cutoff
+    // opens fully (smoothing effectively off, and profile changes stop mattering).
+    d.perThread = 1;
+    return d;
+}
+static Cfg g_cfg = DefaultCfg();
 
 // the six candidate barrel axes of the gun hand, in hand-local space
 static const float kAxes[6][3] = {
@@ -187,89 +207,83 @@ static int CfgI(const char* key, int def) {
 }
 // Parse into a LOCAL Cfg and swap it in under g_fcs: the hook threads read g_cfg on
 // every call, so the reload must never leave it half-written (mixed old/new profile).
-// Fallback defaults match the shipped bl2vr_grip.ini (e.g. trigger_threshold 0.25 -
-// the documented fix for the dead gate; derivative_cutoff 6 - "deliberately high").
+// Every missing key falls back to DefaultCfg().
 static void LoadCfg() {
     if (!IniLoad()) return;              // one read of the whole file
-    Cfg c = g_cfg;
-    c.enabled     = CfgI("enabled", 1);
-    c.log         = CfgI("log", 1);
-    c.logFrames   = CfgI("log_frames", 150);
-    c.smoothHands = CfgI("smooth_hands", 1);
-    c.smoothHead  = CfgI("smooth_head", 0);
-    c.minCutoff    = CfgD("min_cutoff", 4.5);
-    c.beta         = CfgD("beta", 2.0);
-    c.derivCutoff  = CfgD("derivative_cutoff", 6.0);
-    c.minCutoffRot = CfgD("min_cutoff_rot", 3.0);
-    c.betaRot      = CfgD("beta_rot", 1.5);
-    c.predictMs    = CfgD("predict_ms", 0.0);
-    c.triggerGate      = CfgI("trigger_gate", 1);
-    c.triggerThreshold = CfgD("trigger_threshold", 0.25);
-    c.zoomMult         = CfgD("zoom_mult", 2.0);
-    c.zoomMultRot      = CfgD("zoom_mult_rot", 0.0);   // 0 = same as zoom_mult
+    const Cfg d = DefaultCfg();
+    Cfg c = d;
+    c.enabled     = CfgI("enabled", d.enabled);
+    c.log         = CfgI("log", d.log);
+    c.logFrames   = CfgI("log_frames", d.logFrames);
+    c.smoothHands = CfgI("smooth_hands", d.smoothHands);
+    c.smoothHead  = CfgI("smooth_head", d.smoothHead);
+    c.minCutoff    = CfgD("min_cutoff", d.minCutoff);
+    c.beta         = CfgD("beta", d.beta);
+    c.derivCutoff  = CfgD("derivative_cutoff", d.derivCutoff);
+    c.minCutoffRot = CfgD("min_cutoff_rot", d.minCutoffRot);
+    c.betaRot      = CfgD("beta_rot", d.betaRot);
+    c.predictMs    = CfgD("predict_ms", d.predictMs);
+    c.triggerGate      = CfgI("trigger_gate", d.triggerGate);
+    c.triggerThreshold = CfgD("trigger_threshold", d.triggerThreshold);
+    c.zoomMult         = CfgD("zoom_mult", d.zoomMult);
+    c.zoomMultRot      = CfgD("zoom_mult_rot", d.zoomMultRot);   // 0 = same as zoom_mult
     if (c.zoomMult < 1.0) c.zoomMult = 1.0;
     if (c.zoomMultRot < 0.0) c.zoomMultRot = 0.0;
 
     // which hand's trigger drives the zoom gate ("gun" / "offhand" / "either")
     {
         char zh[32] = { 0 };
-        IniGet("zoom_hand", zh, sizeof(zh));
-        c.zoomHand = (zh[0] == 'o' || zh[0] == 'O') ? 1
-                    : (zh[0] == 'e' || zh[0] == 'E') ? 2 : 0;
+        if (IniGet("zoom_hand", zh, sizeof(zh)))
+            c.zoomHand = (zh[0] == 'o' || zh[0] == 'O') ? 1
+                       : (zh[0] == 'e' || zh[0] == 'E') ? 2 : 0;
     }
     // virtual gunstock: the aim line's own One Euro filter (see ApplyStock)
-    c.stockCutoff   = CfgD("stock_cutoff", 2.5);
-    c.stockBeta     = CfgD("stock_beta", 2.0);
-    c.stockZoomMult = CfgD("stock_zoom_mult", 2.5);
+    c.stockCutoff   = CfgD("stock_cutoff", d.stockCutoff);
+    c.stockBeta     = CfgD("stock_beta", d.stockBeta);
+    c.stockZoomMult = CfgD("stock_zoom_mult", d.stockZoomMult);
     if (c.stockZoomMult < 1.0) c.stockZoomMult = 1.0;
 
     // ---- two-handed grip ----
-    c.twohand     = CfgI("twohand", 1);
-    c.twohandGate = CfgI("twohand_gate", 1);
+    c.twohand     = CfgI("twohand", d.twohand);
+    c.twohandGate = CfgI("twohand_gate", d.twohandGate);
     {
         char tb[32] = { 0 };
-        IniGet("twohand_button", tb, sizeof(tb));
-        c.twohandButton = (tb[0] == 't' || tb[0] == 'T') ? 1 : 0;   // 0 = grip, 1 = trigger
+        if (IniGet("twohand_button", tb, sizeof(tb)))
+            c.twohandButton = (tb[0] == 't' || tb[0] == 'T') ? 1 : 0;   // 0 = grip, 1 = trigger
     }
     {
         char gh[32] = { 0 };
-        IniGet("gun_hand", gh, sizeof(gh));
-        c.gunHand = (gh[0] == 'l' || gh[0] == 'L') ? 0 : 1;      // 0 = left, 1 = right
+        if (IniGet("gun_hand", gh, sizeof(gh)))
+            c.gunHand = (gh[0] == 'l' || gh[0] == 'L') ? 0 : 1;      // 0 = left, 1 = right
     }
     {
         char ax[16] = { 0 };
-        IniGet("aim_axis", ax, sizeof(ax));
-        int idx = 5;
-        for (int i = 0; i < 6; i++) if (_stricmp(ax, kAxisNames[i]) == 0) { idx = i; break; }
-        c.axisIndex = idx;
+        if (IniGet("aim_axis", ax, sizeof(ax)))
+            for (int i = 0; i < 6; i++) if (_stricmp(ax, kAxisNames[i]) == 0) { c.axisIndex = i; break; }
     }
     {
         char hh[32] = { 0 };
-        IniGet("twohand_hand", hh, sizeof(hh));
-        c.twohandHand = (hh[0] == 'g' || hh[0] == 'G') ? 1 : 0;   // 0 = offhand, 1 = gun hand
+        if (IniGet("twohand_hand", hh, sizeof(hh)))
+            c.twohandHand = (hh[0] == 'g' || hh[0] == 'G') ? 1 : 0;   // 0 = offhand, 1 = gun hand
     }
-    c.twohandMinDist = CfgD("twohand_min_dist", 0.12);
-    c.twohandMaxDist = CfgD("twohand_max_dist", 0.75);
-    c.twohandBlend   = CfgD("twohand_blend", 1.0);
+    c.twohandMinDist = CfgD("twohand_min_dist", d.twohandMinDist);
+    c.twohandMaxDist = CfgD("twohand_max_dist", d.twohandMaxDist);
+    c.twohandBlend   = CfgD("twohand_blend", d.twohandBlend);
     if (c.twohandBlend < 0.0) c.twohandBlend = 0.0;
     if (c.twohandBlend > 1.0) c.twohandBlend = 1.0;
     if (c.twohandMinDist < 0.0) c.twohandMinDist = 0.0;
     if (c.twohandMaxDist < c.twohandMinDist) c.twohandMaxDist = c.twohandMinDist;
     // two-hand-only filter profile (0 = fall back to the zoom profile)
-    c.thMinCutoff    = CfgD("twohand_min_cutoff", 3.0);
-    c.thBeta         = CfgD("twohand_beta", 2.2);
-    c.thMinCutoffRot = CfgD("twohand_min_cutoff_rot", 2.0);
-    c.thBetaRot      = CfgD("twohand_beta_rot", 1.5);
-    c.catchPos       = CfgD("catchup_pos", 0.0);
-    c.catchRot       = CfgD("catchup_rot", 0.0);
+    c.thMinCutoff    = CfgD("twohand_min_cutoff", d.thMinCutoff);
+    c.thBeta         = CfgD("twohand_beta", d.thBeta);
+    c.thMinCutoffRot = CfgD("twohand_min_cutoff_rot", d.thMinCutoffRot);
+    c.thBetaRot      = CfgD("twohand_beta_rot", d.thBetaRot);
+    c.catchPos       = CfgD("catchup_pos", d.catchPos);
+    c.catchRot       = CfgD("catchup_rot", d.catchRot);
     if (c.catchPos < 0.0) c.catchPos = 0.0;
     if (c.catchRot < 0.0) c.catchRot = 0.0;
-    // one filter state per calling thread (see FilterState). The measured default on the tested
-    // setup is ON: the game polls from two threads whose absTime values are offset by about one
-    // frame, so with a shared state the pose steps BACKWARDS on ~half of all calls - the raw
-    // derivative then reports tens of m/s of fake velocity and the adaptive cutoff opens fully
-    // (smoothing effectively off, and min_cutoff/profile changes stop mattering).
-    c.perThread = CfgI("per_thread_filters", 1) != 0 ? 1 : 0;
+    // one filter state per calling thread (see FilterState and DefaultCfg for why it is on)
+    c.perThread = CfgI("per_thread_filters", d.perThread) != 0 ? 1 : 0;
 
     // publish atomically: the hook threads snapshot g_cfg under the same lock
     EnterCriticalSection(&g_fcs);
@@ -284,13 +298,17 @@ static void LoadCfg() {
 // poses predicted to different horizons - and one shared state then mixes timelines: the pose
 // jumps forward for one call and back for the next, which reads as velocity the hand never had
 // and opens the filter. With per_thread_filters=1 each calling thread keeps its own state, so
-// every filter only ever sees one timeline. Default 0 = the validated single-state behaviour.
+// every filter only ever sees one timeline. That is the default (see DefaultCfg).
+// Every field is read and written only while g_fcs is held.
 struct FilterState {
     OneEuroVec3   fpos[2];
     OneEuroQuat   frot[2];
     OneEuroVec3   fhead;
     OneEuroVec3   stockLine;                 // virtual stock: the aim line's own low-pass
     bool          stockWasActive = false;
+    bool          twoHandActive = false;     // this call engaged the stock (set per call)
+    int           bestAxis = -1;             // diagnostic: hand axis closest to the stock line
+    double        bestAxisDot = -2.0;
     LARGE_INTEGER lastQpc = {};
     bool          clockValid = false;
     void*         lastSession = nullptr;
@@ -308,7 +326,7 @@ struct FilterState {
     int           tBack = 0, tN = 0;
 };
 
-static FilterState   g_state;                       // the single shared state (default)
+static FilterState   g_state;                       // the single shared state (per_thread_filters=0)
 #define MAX_THREAD_STATES 8
 static FilterState   g_threadState[MAX_THREAD_STATES];
 static DWORD         g_threadId[MAX_THREAD_STATES] = { 0 };
@@ -455,6 +473,14 @@ static void SlerpQ(const float* a, const float* b, float t, float* out) {
     QuatNormalizeF(out);
 }
 
+// controller axis (0..1) -> 0..1000, clamped
+static LONG AxisTo1000(float v) {
+    int x = (int)(v * 1000.0f);
+    if (x < 0) x = 0;
+    if (x > 1000) x = 1000;
+    return x;
+}
+
 static void PollTrigger() {
     if (!g_getInputState || !g_session) {
         // diagnostic: say so (rarely) instead of silently never smoothing on the trigger
@@ -495,24 +521,14 @@ static void PollTrigger() {
     //    offhand, or whichever pulls harder (zoom_hand = gun / offhand / either). This keeps
     //    the trigger bind under user control even when the game's own aim bind sits on the
     //    other controller.
-    {
-        int it = (int)(buf.f.IndexTrigger[gun]     * 1000.0f);
-        int io = (int)(buf.f.IndexTrigger[1 - gun] * 1000.0f);
-        if (it < 0) it = 0; if (it > 1000) it = 1000;
-        if (io < 0) io = 0; if (io > 1000) io = 1000;
-        g_trigger1000 = it;
-        g_trigOff1000 = io;
-    }
+    g_trigger1000 = AxisTo1000(buf.f.IndexTrigger[gun]);
+    g_trigOff1000 = AxisTo1000(buf.f.IndexTrigger[1 - gun]);
 
     // 2) grip + index trigger of the BUTTON hand -> the two-hand gate.
     //    Default is the OFFHAND: on the gun hand the grip is the game's reload bind.
     {
-        int ht = (int)(buf.f.HandTrigger[btn]  * 1000.0f);
-        int it = (int)(buf.f.IndexTrigger[btn] * 1000.0f);
-        if (ht < 0) ht = 0; if (ht > 1000) ht = 1000;
-        if (it < 0) it = 0; if (it > 1000) it = 1000;
-        g_grip1000    = ht;
-        g_btnTrig1000 = it;
+        g_grip1000    = AxisTo1000(buf.f.HandTrigger[btn]);
+        g_btnTrig1000 = AxisTo1000(buf.f.IndexTrigger[btn]);
         if (!g_dumpedInput) {
             g_dumpedInput = true;
             Bl2Log("--- input dump: rc=%d gunHand=%s buttonHand=%s | idxTrig[gun]=%.3f idxTrig[btn]=%.3f grip[btn]=%.3f Buttons=0x%X Touches=0x%X ---",
@@ -553,10 +569,6 @@ static void ResetFilters(FilterState& F) {
 // stock_zoom_mult (floored at 1 Hz - never sub-1 Hz, that is the multi-second float),
 // which is the zoom/aim-down-sights feel. Positions are NEVER touched, so the hands stay
 // free to slide along the grip.
-static int    g_twoHandActive = 0;
-static int    g_bestAxis = -1;
-static double g_bestAxisDot = -2.0;
-
 // engagement check only - runs on the raw tracking state, before the filters
 static bool StockActive(const ovrTrackingState* st, const Cfg& cfg) {
     const int gun = cfg.gunHand, off = 1 - gun;
@@ -620,12 +632,12 @@ static void ApplyStock(ovrTrackingState* st, double dt, bool gateHeld, const Cfg
 
     // diagnostic: which hand-local axis lines up best with the (smoothed) stock line?
     // (hold the gun on a target, then read the log - the best axis is the barrel)
-    g_bestAxisDot = -2.0;
+    F.bestAxisDot = -2.0;
     for (int i = 0; i < 6; i++) {
         float v[3];
         QuatRotateVec(qg, kAxes[i], v);
         double dot = (double)v[0]*fDes[0] + (double)v[1]*fDes[1] + (double)v[2]*fDes[2];
-        if (dot > g_bestAxisDot) { g_bestAxisDot = dot; g_bestAxis = i; }
+        if (dot > F.bestAxisDot) { F.bestAxisDot = dot; F.bestAxis = i; }
     }
 }
 
@@ -641,218 +653,236 @@ static void ApplyStock(ovrTrackingState* st, double dt, bool gateHeld, const Cfg
 typedef void* (*PFN_GetTrackingState)(void* retbuf, void* session, double absTime, unsigned char latencyMarker);
 static PFN_GetTrackingState g_tramp = nullptr;
 
+static const LONG kLogEveryNCalls = 120;   // periodic log lines: one per this many hook calls
+
+// What the controller buttons ask for on this call (read from the values PollTrigger latched).
+struct Gates {
+    double trig, trigGun, trigOff, grip;
+    bool   gateHeld;       // zoom trigger held and the trigger gate is on
+    bool   twoHandHeld;    // the two-hand button is held
+    bool   doSmooth;       // hand smoothing runs on this call
+    double mult, multRot;  // zoom multipliers (1 = not zoomed)
+};
+
+static Gates ReadGates(const Cfg& cfg) {
+    Gates g;
+    g.trigGun = (double)g_trigger1000 / 1000.0;
+    g.trigOff = (double)g_trigOff1000 / 1000.0;
+    g.trig    = (cfg.zoomHand == 1) ? g.trigOff
+              : (cfg.zoomHand == 2) ? (g.trigGun > g.trigOff ? g.trigGun : g.trigOff)
+              : g.trigGun;
+    g.grip    = (double)g_grip1000 / 1000.0;
+    const bool trigHeld = (g.trig >= cfg.triggerThreshold);
+    const bool gripHeld = (g.grip >= cfg.triggerThreshold);
+    // The trigger is the game's zoom/aim bind. While it is held we divide the filter cutoff
+    // by zoom_mult, so smoothing gets that many times stronger - exactly what a sniper wants
+    // when scoped in, with normal 1:1 feel the rest of the time.
+    g.gateHeld = (cfg.triggerGate != 0) && trigHeld;
+    // two-hand mode's button lives on the OFFHAND by default (on the gun hand the grip is the
+    // game's reload bind).
+    const double btnTrig = (double)g_btnTrig1000 / 1000.0;
+    g.twoHandHeld = cfg.twohandButton ? (btnTrig >= cfg.triggerThreshold) : gripHeld;
+    g.doSmooth = cfg.enabled && cfg.smoothHands && (cfg.triggerGate != 2 || g.gateHeld);
+    g.mult     = g.gateHeld ? cfg.zoomMult : 1.0;
+    // rotation gets its own multiplier: for sniping it is the angular jitter that hurts,
+    // because a tiny angle becomes a big miss at distance.
+    g.multRot  = g.gateHeld ? (cfg.zoomMultRot > 0 ? cfg.zoomMultRot : cfg.zoomMult) : 1.0;
+    return g;
+}
+
+// one line each time the trigger gate flips, with the poll result code
+static void LogGateChange(const Gates& g, const Cfg& cfg) {
+    static int s_prevGate = -1;
+    const int gnow = g.gateHeld ? 1 : 0;
+    if (!cfg.log || gnow == s_prevGate) return;
+    s_prevGate = gnow;
+    Bl2Log("trigger gate -> %s  trig=%.3f (gun %.3f / off %.3f, hand=%s, threshold %.2f)  poll_rc=%ld  gun_hand=%s  zoom x%.1f/%.1f",
+           gnow ? "HELD" : "released", g.trig, g.trigGun, g.trigOff,
+           cfg.zoomHand == 0 ? "gun" : cfg.zoomHand == 1 ? "offhand" : "either",
+           cfg.triggerThreshold, (long)g_pollRcGun,
+           cfg.gunHand == 0 ? "left" : "right", g.mult, g.multRot);
+}
+
+// The hand-filter settings for this call.
+struct HandProfile { double minCut, beta, minCutRot, betaRot, catchPos, catchRot; };
+
+static HandProfile PickHandProfile(const Cfg& cfg, const Gates& g, bool twoHandActive) {
+    HandProfile p;
+    // Smoothing is the base of everything: two-hand mode uses the SAME base/zoom profile
+    // for the hands (the stock line has its own filter in ApplyStock). The th* keys are an
+    // optional hand-filter override while two-handing; 0 = fall back.
+    if (twoHandActive && cfg.thMinCutoffRot > 0.0) {
+        p.minCut = cfg.thMinCutoff;    p.beta = cfg.thBeta;
+        p.minCutRot = cfg.thMinCutoffRot; p.betaRot = cfg.thBetaRot;
+    } else {
+        p.minCut = cfg.minCutoff / g.mult;       p.beta = cfg.beta / g.mult;
+        p.minCutRot = cfg.minCutoffRot / g.multRot; p.betaRot = cfg.betaRot / g.multRot;
+    }
+    // catch-up reduces lag by OPENING the filter - which is exactly what you do not want while
+    // aiming down sights. Measured with tools/catchup_demo.cpp: sweeping at 60 deg/s with the
+    // trigger held, catchup 150 pushed the effective cutoff from 0.4 Hz to 5.2 Hz, i.e. tremor
+    // pass-through went from ~10% to ~60%. So catch-up applies only when the trigger is NOT held.
+    p.catchPos = g.gateHeld ? 0.0 : cfg.catchPos;
+    p.catchRot = g.gateHeld ? 0.0 : cfg.catchRot;
+    return p;
+}
+
+// Filters both hands in place and feeds the right-hand jitter meter.
+static void SmoothHands(ovrTrackingState* st, FilterState& F, const HandProfile& p,
+                        const Cfg& cfg, double dt) {
+    for (int h = 0; h < 2; h++) {
+        F.fpos[h].catchup = p.catchPos;
+        F.frot[h].catchup = p.catchRot;
+        ovrPoseStatef* ps = &st->HandPoses[h];
+        if (!(st->HandStatusFlags[h] & STATUS_POSITION_TRACKED)) {
+            F.fpos[h].reset(); F.frot[h].reset();
+            continue;
+        }
+        float pos[3] = { ps->ThePose.Position.x,    ps->ThePose.Position.y,    ps->ThePose.Position.z };
+        float vel[3] = { ps->LinearVelocity.x,      ps->LinearVelocity.y,      ps->LinearVelocity.z };
+        float q[4]   = { ps->ThePose.Orientation.x, ps->ThePose.Orientation.y,
+                         ps->ThePose.Orientation.z, ps->ThePose.Orientation.w };
+        float op[3], oq[4];
+        F.fpos[h].step(pos, dt, p.minCut, p.beta, cfg.derivCutoff, cfg.predictMs / 1000.0, vel, op);
+        F.frot[h].step(q, dt, p.minCutRot, p.betaRot, cfg.derivCutoff, oq);
+
+        if (h == HAND_RIGHT) {          // rotation noise: raw vs filtered
+            if (F.prevQValid) {
+                F.accRawDeg  += QuatAngleDeg(q,  F.prevRawQ);
+                F.accFiltDeg += QuatAngleDeg(oq, F.prevFiltQ);
+                F.accN++;
+            }
+            memcpy(F.prevRawQ,  q,  sizeof(F.prevRawQ));
+            memcpy(F.prevFiltQ, oq, sizeof(F.prevFiltQ));
+            F.prevQValid = true;
+        }
+
+        ps->ThePose.Position.x = op[0]; ps->ThePose.Position.y = op[1]; ps->ThePose.Position.z = op[2];
+        ps->ThePose.Orientation.x = oq[0]; ps->ThePose.Orientation.y = oq[1];
+        ps->ThePose.Orientation.z = oq[2]; ps->ThePose.Orientation.w = oq[3];
+    }
+}
+
+// virtual gunstock: the aim comes from the FILTERED hands, then the line itself is
+// low-passed once more (stock_cutoff) - a quick main-hand movement only leans the aim.
+static void UpdateStock(ovrTrackingState* st, FilterState& F, const Gates& g,
+                        const Cfg& cfg, double dt) {
+    if (F.twoHandActive) {
+        ApplyStock(st, dt, g.gateHeld, cfg, F);
+        F.stockWasActive = true;
+    } else if (F.stockWasActive) {
+        F.stockLine.reset();          // re-engaging the stock must not sweep across
+        F.stockWasActive = false;
+    }
+}
+
+static void SmoothHead(ovrTrackingState* st, FilterState& F, const Cfg& cfg, double dt) {
+    if (!(st->StatusFlags & STATUS_POSITION_TRACKED)) { F.fhead.reset(); return; }
+    float p[3] = { st->HeadPose.ThePose.Position.x, st->HeadPose.ThePose.Position.y, st->HeadPose.ThePose.Position.z };
+    float op[3];
+    F.fhead.step(p, dt, cfg.minCutoff, cfg.beta, cfg.derivCutoff, 0.0, nullptr, op);
+    st->HeadPose.ThePose.Position.x = op[0];
+    st->HeadPose.ThePose.Position.y = op[1];
+    st->HeadPose.ThePose.Position.z = op[2];
+}
+
+static void LogCall(const ovrTrackingState* st, const FilterState& F, const Gates& g,
+                    const HandProfile& p, LONG c, double dt, double absTime) {
+    Bl2Log("#%ld dt=%.4f t=%.4f tid=%lu flags=%u hf=%u/%u trig=%.2f grip=%.2f x%.0f/%.0f prof=%.2f/%.2f/%.2f/%.2f on=%d 2h=%d head=(%.3f %.3f %.3f) L=(%.3f %.3f %.3f) R=(%.3f %.3f %.3f) Rq=(%.3f %.3f %.3f %.3f)",
+        c, dt, absTime, (unsigned long)GetCurrentThreadId(), st->StatusFlags, st->HandStatusFlags[0], st->HandStatusFlags[1],
+        g.trig, g.grip, g.mult, g.multRot, p.minCut, p.beta, p.minCutRot, p.betaRot, (int)g.doSmooth, (int)F.twoHandActive,
+        st->HeadPose.ThePose.Position.x, st->HeadPose.ThePose.Position.y, st->HeadPose.ThePose.Position.z,
+        st->HandPoses[0].ThePose.Position.x, st->HandPoses[0].ThePose.Position.y, st->HandPoses[0].ThePose.Position.z,
+        st->HandPoses[1].ThePose.Position.x, st->HandPoses[1].ThePose.Position.y, st->HandPoses[1].ThePose.Position.z,
+        st->HandPoses[1].ThePose.Orientation.x, st->HandPoses[1].ThePose.Orientation.y,
+        st->HandPoses[1].ThePose.Orientation.z, st->HandPoses[1].ThePose.Orientation.w);
+}
+
+// Periodic jitter report: how much the right-hand rotation actually moved per call,
+// before vs after our filter. This is the number that says whether it got smoother.
+static void LogAndResetJitter(FilterState& F, const Cfg& cfg) {
+    if (F.accN <= 0) return;
+    Bl2Log("jitter R-rot: raw %.4f deg/call -> filtered %.4f deg/call  (%.1fx smoother, %d samples)  |  threads=%ld  per_thread=%d  t-backwards=%d/%d",
+           F.accRawDeg / F.accN, F.accFiltDeg / F.accN,
+           (F.accFiltDeg > 1e-9 ? F.accRawDeg / F.accFiltDeg : 0.0), F.accN,
+           (long)g_threadsSeen, cfg.perThread, F.tBack, F.tN);
+    F.accRawDeg = 0.0; F.accFiltDeg = 0.0; F.accN = 0;
+    F.tBack = 0; F.tN = 0;
+}
+
+// Two-hand status + the axis calibration hint.
+static void LogTwoHand(const FilterState& F, const Gates& g, const Cfg& cfg) {
+    Bl2Log("twohand: ACTIVE  gun_hand=%s  using axis %s  stock=%.2f Hz%s  |  best-matching axis=%s (%.3f) <- if this is not the axis above, change aim_axis",
+           cfg.gunHand == 0 ? "left" : "right", kAxisNames[cfg.axisIndex],
+           (g.gateHeld ? cfg.stockCutoff / cfg.stockZoomMult : cfg.stockCutoff),
+           g.gateHeld ? " (trigger: heavier stock)" : "",
+           F.bestAxis >= 0 ? kAxisNames[F.bestAxis] : "?", F.bestAxisDot);
+}
+
+// Once tracking is actually live, dump the raw buffer as floats exactly once.
+// This is how we CONFIRM (or repair) the field offsets from real data instead of
+// trusting the header: the head position should read about y ~ 1.6 metres, and
+// the hands should sit within an arm's reach of it.
+static void DumpRawLayoutOnce(const ovrTrackingState* st) {
+    if (g_dumped || st->StatusFlags == 0) return;
+    g_dumped = true;
+    const float* raw = (const float*)st;
+    Bl2Log("--- RAW layout dump (80 floats / 320 bytes of the tracking state) ---");
+    for (int i = 0; i < 10; i++) {
+        int o = i * 8;
+        Bl2Log("raw[%3d] %9.4f %9.4f %9.4f %9.4f %9.4f %9.4f %9.4f %9.4f", o,
+               raw[o + 0], raw[o + 1], raw[o + 2], raw[o + 3],
+               raw[o + 4], raw[o + 5], raw[o + 6], raw[o + 7]);
+    }
+    Bl2Log("--- end raw dump (offset 0 should be head orientation.x) ---");
+}
+
 static void* Hook_GetTrackingState(void* retbuf, void* session, double absTime, unsigned char latencyMarker) {
     if (!retbuf) return nullptr;
     g_tramp(retbuf, session, absTime, latencyMarker);   // run the real function first
 
     ovrTrackingState* st = (ovrTrackingState*)retbuf;
-    LONG c = InterlockedIncrement(&g_calls);
+    const LONG c = InterlockedIncrement(&g_calls);
+    if (!g_session && session) g_session = session;     // the polling thread does the rest
 
-    // ---- atomic snapshot under g_fcs: config + per-caller state + filter clock/session ----
-    // The hook can be called from more than one game thread, and LoadCfg() on our worker
-    // thread rewrites g_cfg every ~2 s. Everything below reads this local copy (cfg, dt) -
-    // never the globals - so no mixed old/new profile and no double-fed dt.
-    // F is this caller's filter state (shared by default; one per thread with
-    // per_thread_filters=1, so threads asking for different absTime never mix timelines).
-    Cfg cfg;
-    double dt;
-    FilterState* F = nullptr;
-    {
-        EnterCriticalSection(&g_fcs);
-        F = GetState(g_cfg.perThread != 0);      // read the global while locked -> consistent
-        if (session != F->lastSession) { F->lastSession = session; ResetFilters(*F); }
-        dt = NowDt(*F);
-        // count samples whose absTime is EARLIER than the previous one on this state: with a
-        // shared state that happens on ~half of all calls (two threads, offset by one frame),
-        // and it is what poisons the velocity estimate. Should go to ~0 with per-thread state.
-        if (F->tValid) { F->tN++; if (absTime < F->prevT - 1e-6) F->tBack++; }
-        F->prevT = absTime; F->tValid = true;
-        cfg = g_cfg;
-        LeaveCriticalSection(&g_fcs);
-    }
-
-    // ---- trigger gate ----
-    // The right index trigger is the game's zoom/aim bind. While it is held we divide the
-    // filter cutoff by zoom_mult, so smoothing gets that many times stronger - exactly what
-    // a sniper wants when scoped in, with normal 1:1 feel the rest of the time.
-    if (!g_session && session) g_session = session;   // the polling thread does the rest
-
-    const double trigGun  = (double)g_trigger1000 / 1000.0;
-    const double trigOff  = (double)g_trigOff1000 / 1000.0;
-    const double trig     = (cfg.zoomHand == 1) ? trigOff
-                          : (cfg.zoomHand == 2) ? (trigGun > trigOff ? trigGun : trigOff)
-                          : trigGun;
-    const double grip     = (double)g_grip1000 / 1000.0;
-    const bool   trigHeld = (trig >= cfg.triggerThreshold);
-    const bool   gripHeld = (grip >= cfg.triggerThreshold);
-    const bool   gateHeld = (cfg.triggerGate != 0) && trigHeld;
-    // two-hand mode's button lives on the OFFHAND by default (on the gun hand the grip is the
-    // game's reload bind). Smoothing/zoom always follows the GUN hand's index trigger.
-    const double btnTrig  = (double)g_btnTrig1000 / 1000.0;
-    const bool   twoHandHeld = cfg.twohandButton ? (btnTrig >= cfg.triggerThreshold)
-                                                   : gripHeld;
-    const bool   doSmooth = cfg.enabled && cfg.smoothHands &&
-                            (cfg.triggerGate != 2 || gateHeld);
-    const double mult    = (cfg.triggerGate != 0 && gateHeld) ? cfg.zoomMult : 1.0;
-    // rotation gets its own multiplier: for sniping it is the angular jitter that hurts,
-    // because a tiny angle becomes a big miss at distance.
-    const double multRot = (cfg.triggerGate != 0 && gateHeld)
-                           ? (cfg.zoomMultRot > 0 ? cfg.zoomMultRot : cfg.zoomMult) : 1.0;
-    {   // diagnostic: one line each time the trigger gate flips, with the poll result code
-        static int s_prevGate = -1;
-        const int gnow = gateHeld ? 1 : 0;
-        if (cfg.log && gnow != s_prevGate) {
-            s_prevGate = gnow;
-            Bl2Log("trigger gate -> %s  trig=%.3f (gun %.3f / off %.3f, hand=%s, threshold %.2f)  poll_rc=%ld  gun_hand=%s  zoom x%.1f/%.1f",
-                   gnow ? "HELD" : "released", trig, trigGun, trigOff,
-                   cfg.zoomHand == 0 ? "gun" : cfg.zoomHand == 1 ? "offhand" : "either",
-                   cfg.triggerThreshold, (long)g_pollRcGun,
-                   cfg.gunHand == 0 ? "left" : "right", mult, multRot);
-        }
-    }
-    // ---- virtual gunstock: engaged by its button + hand distance. The check runs on the
-    //      RAW data here so the filter profile can react this frame; the solve itself runs
-    //      on the FILTERED hands right after the filter loop below (smoothing is the base). ----
-    g_twoHandActive = 0;
-    if (cfg.twohand && (cfg.twohandGate == 0 || twoHandHeld)) {
-        if (StockActive(st, cfg)) g_twoHandActive = 1;
-    }
-
-    // ---- pick the filter profile ----
-    // Smoothing is the base of everything: two-hand mode now uses the SAME base/zoom profile
-    // for the hands (the stock line has its own filter in ApplyStock). The th* keys remain
-    // as an optional hand-filter override while two-handing; 0 = fall back (recommended).
-    double mc, bt, mcr, btr;
-    if (g_twoHandActive && cfg.thMinCutoffRot > 0.0) {
-        mc  = cfg.thMinCutoff;
-        bt  = cfg.thBeta;
-        mcr = cfg.thMinCutoffRot;
-        btr = cfg.thBetaRot;
-    } else {
-        mc  = cfg.minCutoff    / mult;
-        bt  = cfg.beta    / mult;
-        mcr = cfg.minCutoffRot / multRot;
-        btr = cfg.betaRot / multRot;
-    }
-
-    // catch-up reduces lag by OPENING the filter - which is exactly what you do not want while
-    // aiming down sights. Measured with tools/catchup_demo.cpp: sweeping at 60 deg/s with the
-    // trigger held, catchup 150 pushed the effective cutoff from 0.4 Hz to 5.2 Hz, i.e. tremor
-    // pass-through went from ~10% to ~60%. The trigger is meant to make the aim steadier, so
-    // catch-up applies only when the trigger is NOT held.
-    const bool catchupOk = !gateHeld;
-    const double cPos = catchupOk ? cfg.catchPos : 0.0;
-    const double cRot = catchupOk ? cfg.catchRot : 0.0;
-
+    // The hook is called from more than one game thread, and LoadCfg() on our worker thread
+    // rewrites g_cfg every ~2 s. So the whole body runs under g_fcs: every FilterState field,
+    // the config, and the once-only diagnostics are only touched with the lock held.
+    // F is this caller's filter state (one per thread by default, see DefaultCfg).
     EnterCriticalSection(&g_fcs);
-    if (doSmooth) {
-        for (int h = 0; h < 2; h++) {
-            F->fpos[h].catchup = cPos;
-            F->frot[h].catchup = cRot;
-            ovrPoseStatef* ps = &st->HandPoses[h];
-            if (!(st->HandStatusFlags[h] & STATUS_POSITION_TRACKED)) {
-                F->fpos[h].reset(); F->frot[h].reset();
-                continue;
-            }
-            float p[3] = { ps->ThePose.Position.x,    ps->ThePose.Position.y,    ps->ThePose.Position.z };
-            float v[3] = { ps->LinearVelocity.x,      ps->LinearVelocity.y,      ps->LinearVelocity.z };
-            float q[4] = { ps->ThePose.Orientation.x, ps->ThePose.Orientation.y,
-                           ps->ThePose.Orientation.z, ps->ThePose.Orientation.w };
-            float op[3], oq[4];
-            F->fpos[h].step(p, dt, mc,  bt,  cfg.derivCutoff,
-                           cfg.predictMs / 1000.0, v, op);
-            F->frot[h].step(q, dt, mcr, btr, cfg.derivCutoff, oq);
+    const Cfg cfg = g_cfg;
+    FilterState* F = GetState(cfg.perThread != 0);
+    if (session != F->lastSession) { F->lastSession = session; ResetFilters(*F); }
+    const double dt = NowDt(*F);
+    // count samples whose absTime is EARLIER than the previous one on this state: with a
+    // shared state that happens on ~half of all calls (two threads, offset by one frame),
+    // and it is what poisons the velocity estimate. Should go to ~0 with per-thread state.
+    if (F->tValid) { F->tN++; if (absTime < F->prevT - 1e-6) F->tBack++; }
+    F->prevT = absTime; F->tValid = true;
 
-            if (h == HAND_RIGHT) {          // rotation noise: raw vs filtered
-                if (F->prevQValid) {
-                    F->accRawDeg  += QuatAngleDeg(q,  F->prevRawQ);
-                    F->accFiltDeg += QuatAngleDeg(oq, F->prevFiltQ);
-                    F->accN++;
-                }
-                memcpy(F->prevRawQ,  q,  sizeof(F->prevRawQ));
-                memcpy(F->prevFiltQ, oq, sizeof(F->prevFiltQ));
-                F->prevQValid = true;
-            }
+    const Gates g = ReadGates(cfg);
+    LogGateChange(g, cfg);
+    // The stock engagement check runs on the RAW data so the filter profile can react this
+    // call; the solve itself runs on the FILTERED hands (smoothing is the base).
+    F->twoHandActive = cfg.twohand && (cfg.twohandGate == 0 || g.twoHandHeld) && StockActive(st, cfg);
+    const HandProfile prof = PickHandProfile(cfg, g, F->twoHandActive);
 
-            ps->ThePose.Position.x = op[0]; ps->ThePose.Position.y = op[1]; ps->ThePose.Position.z = op[2];
-            ps->ThePose.Orientation.x = oq[0]; ps->ThePose.Orientation.y = oq[1];
-            ps->ThePose.Orientation.z = oq[2]; ps->ThePose.Orientation.w = oq[3];
-        }
+    if (g.doSmooth) {
+        SmoothHands(st, *F, prof, cfg, dt);
     } else {
         // not smoothing right now - drop filter history so re-engaging doesn't snap
         for (int h = 0; h < 2; h++) { F->fpos[h].reset(); F->frot[h].reset(); }
     }
-    // virtual gunstock: the aim comes from the FILTERED hands, then the line itself is
-    // low-passed once more (stock_cutoff) - a quick main-hand movement only leans the aim.
-    // Runs inside the same lock as the filters (the hook can be called from two threads).
-    if (g_twoHandActive) {
-        ApplyStock(st, dt, gateHeld, cfg, *F);
-        F->stockWasActive = true;
-    } else if (F->stockWasActive) {
-        F->stockLine.reset();          // re-engaging the stock must not sweep across
-        F->stockWasActive = false;
+    UpdateStock(st, *F, g, cfg, dt);
+    if (cfg.enabled && cfg.smoothHead) SmoothHead(st, *F, cfg, dt);
+
+    if (cfg.log && (c <= cfg.logFrames || (c % kLogEveryNCalls) == 0)) LogCall(st, *F, g, prof, c, dt, absTime);
+    if ((c % kLogEveryNCalls) == 0) {
+        LogAndResetJitter(*F, cfg);
+        if (F->twoHandActive) LogTwoHand(*F, g, cfg);
     }
+    DumpRawLayoutOnce(st);
     LeaveCriticalSection(&g_fcs);
-    if (cfg.enabled && cfg.smoothHead) {
-        if (!(st->StatusFlags & STATUS_POSITION_TRACKED)) {
-            F->fhead.reset();
-        } else {
-            float p[3] = { st->HeadPose.ThePose.Position.x, st->HeadPose.ThePose.Position.y, st->HeadPose.ThePose.Position.z };
-            float op[3];
-            F->fhead.step(p, dt, cfg.minCutoff, cfg.beta, cfg.derivCutoff, 0.0, nullptr, op);
-            st->HeadPose.ThePose.Position.x = op[0];
-            st->HeadPose.ThePose.Position.y = op[1];
-            st->HeadPose.ThePose.Position.z = op[2];
-        }
-    }
-    if (cfg.log && (c <= cfg.logFrames || (c % 120) == 0)) {
-        Bl2Log("#%ld dt=%.4f t=%.4f tid=%lu flags=%u hf=%u/%u trig=%.2f grip=%.2f x%.0f/%.0f prof=%.2f/%.2f/%.2f/%.2f on=%d 2h=%d head=(%.3f %.3f %.3f) L=(%.3f %.3f %.3f) R=(%.3f %.3f %.3f) Rq=(%.3f %.3f %.3f %.3f)",
-            c, dt, absTime, (unsigned long)GetCurrentThreadId(), st->StatusFlags, st->HandStatusFlags[0], st->HandStatusFlags[1],
-            trig, grip, mult, multRot, mc, bt, mcr, btr, (int)doSmooth, g_twoHandActive,
-            st->HeadPose.ThePose.Position.x, st->HeadPose.ThePose.Position.y, st->HeadPose.ThePose.Position.z,
-            st->HandPoses[0].ThePose.Position.x, st->HandPoses[0].ThePose.Position.y, st->HandPoses[0].ThePose.Position.z,
-            st->HandPoses[1].ThePose.Position.x, st->HandPoses[1].ThePose.Position.y, st->HandPoses[1].ThePose.Position.z,
-            st->HandPoses[1].ThePose.Orientation.x, st->HandPoses[1].ThePose.Orientation.y,
-            st->HandPoses[1].ThePose.Orientation.z, st->HandPoses[1].ThePose.Orientation.w);
-    }
-
-    // Periodic jitter report: how much the right-hand rotation actually moved per call,
-    // before vs after our filter. This is the number that says whether it got smoother.
-    if (F->accN > 0 && (c % 120) == 0) {
-        Bl2Log("jitter R-rot: raw %.4f deg/call -> filtered %.4f deg/call  (%.1fx smoother, %d samples)  |  threads=%ld  per_thread=%d  t-backwards=%d/%d",
-               F->accRawDeg / F->accN, F->accFiltDeg / F->accN,
-               (F->accFiltDeg > 1e-9 ? F->accRawDeg / F->accFiltDeg : 0.0), F->accN,
-               (long)g_threadsSeen, cfg.perThread, F->tBack, F->tN);
-        F->accRawDeg = 0.0; F->accFiltDeg = 0.0; F->accN = 0;
-        F->tBack = 0; F->tN = 0;
-    }
-
-    // Two-hand status + the axis calibration hint.
-    if (g_twoHandActive && (c % 120) == 0) {
-        Bl2Log("twohand: ACTIVE  gun_hand=%s  using axis %s  stock=%.2f Hz%s  |  best-matching axis=%s (%.3f) <- if this is not the axis above, change aim_axis",
-               cfg.gunHand == 0 ? "left" : "right", kAxisNames[cfg.axisIndex],
-               (gateHeld ? cfg.stockCutoff / cfg.stockZoomMult : cfg.stockCutoff),
-               gateHeld ? " (trigger: heavier stock)" : "",
-               g_bestAxis >= 0 ? kAxisNames[g_bestAxis] : "?", g_bestAxisDot);
-    }
-
-    // Once tracking is actually live, dump the raw buffer as floats exactly once.
-    // This is how we CONFIRM (or repair) the field offsets from real data instead of
-    // trusting the header: the head position should read about y ~ 1.6 metres, and
-    // the hands should sit within an arm's reach of it.
-    if (!g_dumped && st->StatusFlags != 0) {
-        g_dumped = true;
-        const float* raw = (const float*)retbuf;
-        Bl2Log("--- RAW layout dump (80 floats / 320 bytes of the tracking state) ---");
-        for (int i = 0; i < 10; i++) {
-            int o = i * 8;
-            Bl2Log("raw[%3d] %9.4f %9.4f %9.4f %9.4f %9.4f %9.4f %9.4f %9.4f", o,
-                   raw[o + 0], raw[o + 1], raw[o + 2], raw[o + 3],
-                   raw[o + 4], raw[o + 5], raw[o + 6], raw[o + 7]);
-        }
-        Bl2Log("--- end raw dump (offset 0 should be head orientation.x) ---");
-    }
-
     return retbuf;
 }
 static HMODULE FindVdRuntime() {
@@ -929,7 +959,9 @@ void InstallOvrHookThread() {
     LoadCfg();
 
     Bl2Log("--- waiting for Virtual Desktop's Oculus runtime (ini: %s) ---", g_ini);
-    for (int tries = 0; tries < 120 && !g_tramp; tries++) {          // up to 60 s
+    static const int   kRuntimeWaitTries   = 120;   // x kRuntimeWaitSleepMs = up to 60 s
+    static const DWORD kRuntimeWaitSleepMs = 500;
+    for (int tries = 0; tries < kRuntimeWaitTries && !g_tramp; tries++) {
         HMODULE vd = FindVdRuntime();
         if (vd) {
             void* fn = (void*)GetProcAddress(vd, "ovr_GetTrackingState");
@@ -945,16 +977,18 @@ void InstallOvrHookThread() {
             }
             Bl2Log("runtime module found but ovr_GetTrackingState is missing");
         }
-        Sleep(500);
+        Sleep(kRuntimeWaitSleepMs);
     }
     if (!g_tramp) Bl2Log("gave up waiting for the Oculus runtime");
 
     // Keep the ini hot, and poll the trigger from OUR OWN thread - never from inside the game's
     // ovr_GetTrackingState call (calling back into the runtime re-entrantly is asking for trouble).
+    static const DWORD kPollSleepMs        = 15;
+    static const int   kPollsPerIniReload  = 133;   // x kPollSleepMs = ~2 s
     int tick = 0;
     for (;;) {
-        Sleep(15);
+        Sleep(kPollSleepMs);
         PollTrigger();
-        if (++tick >= 133) { tick = 0; LoadCfg(); }   // ~2 s
+        if (++tick >= kPollsPerIniReload) { tick = 0; LoadCfg(); }
     }
 }

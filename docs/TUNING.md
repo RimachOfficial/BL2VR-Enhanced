@@ -131,14 +131,14 @@ state is mixing timelines — the clock telescopes, the prediction horizon does 
 
 ### `per_thread_filters` — one filter state per calling thread
 
-Default **0** (shared state, the validated behaviour). Set to **1** when the log says the
-timelines are mixed: you are looking for the periodic `#N dt=... t=... tid=...` lines and the
-`jitter R-rot: ... | polling threads=N` line.
+Default **1** (one state per thread) since v0.1.6, because the tested setup measurably mixes
+timelines. Set it to **0** only if the log shows a single timeline: you are looking for the
+periodic `#N dt=... t=... tid=...` lines and the `jitter R-rot: ... | threads=N` line.
 
 | In `openvr_proxy.log` | Meaning | Action |
 |---|---|---|
-| `t=` moves smoothly, one `tid=` (or several `tid=` sharing one `t=` progression) | one prediction timeline | leave `per_thread_filters=0` |
-| `t=` jumps between distinct values on consecutive calls with different `tid=` | threads ask for different horizons; a shared state mixes them | try `1`, compare the jitter line |
+| `t=` moves smoothly, one `tid=` (or several `tid=` sharing one `t=` progression) | one prediction timeline | `0` is safe; `1` costs a little velocity noise |
+| `t=` jumps between distinct values on consecutive calls with different `tid=` | threads ask for different horizons; a shared state mixes them | keep `1` (the default) |
 
 Why it can help: with a shared state, each call that asks for a different horizon makes the pose
 jump forward and back in time. The filter reads that as velocity the hand never had, the cutoff

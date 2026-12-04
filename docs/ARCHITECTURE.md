@@ -62,15 +62,15 @@ Two things ship for this:
    `tid=` (the calling thread), and the jitter line adds the number of distinct polling threads
    seen. So one session with the log answers it: if `t=` jumps between distinct values on
    consecutive calls from different `tid`, the timelines really are mixed.
-2. **`per_thread_filters=1`** (default 0) - each calling thread keeps its own filters, clock and
-   session marker (`FilterState` + a small tid registry), so a filter only ever sees one timeline.
-   Cost: each thread then sees roughly half the samples, so the velocity estimate is a little
-   noisier - which is why it is opt-in and compared on the `jitter R-rot` line rather than enabled
-   blindly. Details and the decision table: [TUNING.md](TUNING.md).
+2. **`per_thread_filters=1`** (default 1 since v0.1.6) - each calling thread keeps its own filters,
+   clock and session marker (`FilterState` + a small tid registry), so a filter only ever sees one
+   timeline. Cost: each thread then sees roughly half the samples, so the velocity estimate is a
+   little noisier. It became the default once a real session log measured backwards steps on ~44%
+   of shared-state samples ([METRICS.md](METRICS.md)). Details and the decision table: [TUNING.md](TUNING.md).
 ## Layout validation
 
 Oculus struct sizes are `static_assert`-checked against the SDK bindings
-(`ovrPosef`=28, `ovrPoseStatef`=96, `ovrTrackingState`=328 bytes) **and** confirmed against a raw
+(`ovrPosef`=28, `ovrPoseStatef`=88, `ovrTrackingState`=312 bytes) **and** confirmed against a raw
 memory dump of live tracking data on real hardware. Nothing was guessed.
 
 ## Component map

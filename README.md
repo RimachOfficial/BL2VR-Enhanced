@@ -164,7 +164,7 @@ all of this with tooltips; the raw keys if you want them:
 | Key | Default | Meaning |
 |---|---|---|
 | `trigger_gate` | 1 | 0 = ignore trigger, 1 = stronger while held, 2 = smooth **only** while held |
-| `zoom_hand` | either | which trigger drives the gate: `gun` / `offhand` / `either` |
+| `zoom_hand` | gun | which trigger drives the gate: `gun` / `offhand` / `either` |
 | `trigger_threshold` | 0.25 | how far the trigger must be pulled — keep it low |
 | `zoom_mult` | 2.0 | position cutoff divided by this while held |
 | `zoom_mult_rot` | 1.5 | rotation equivalent |

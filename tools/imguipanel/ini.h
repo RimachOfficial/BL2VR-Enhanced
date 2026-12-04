@@ -41,9 +41,12 @@ public:
             while (ln < N && (raw[ln] == ' ' || raw[ln] == '\t')) ln++;
             size_t nl = ln;
             while (nl < N && raw[nl] != '\n' && raw[nl] != '\r') nl++;
+            // ';' and '#' lines are comments, even when they contain '=' (same rule as the mod's
+            // own parser in ovrhook.cpp IniGet)
+            const bool comment = ln < N && (raw[ln] == ';' || raw[ln] == '#');
             size_t eq = ln;
             while (eq < nl && raw[eq] != '=') eq++;
-            if (eq < nl) {
+            if (!comment && eq < nl) {
                 size_t ke = eq;
                 while (ke > ln && (raw[ke - 1] == ' ' || raw[ke - 1] == '\t')) ke--;
                 size_t vs = eq + 1;
