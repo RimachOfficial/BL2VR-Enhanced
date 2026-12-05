@@ -6,6 +6,19 @@ where "version" tracks the mod (not the game).
 
 ## [Unreleased]
 
+### Added
+- `THIRD_PARTY_NOTICES.md` with the full MinHook and Dear ImGui license texts; the release zip
+  now ships it plus `LICENSE.txt`. Dear ImGui's own `LICENSE.txt` is restored in its vendored folder.
+- `AGENTS.md` (build/test commands, design rules, commit and release process) and `.gitattributes`
+  (CRLF for `.bat` files, vendored code marked for GitHub).
+
+### Changed
+- CI: workflow token is read-only by default; only the new `release` job gets `contents: write`.
+
+### Fixed
+- Docs: MinHook's license is BSD-2-Clause (was listed as BSD-3-Clause); "dependency-free" in the
+  README reworded; CONTRIBUTING no longer mentions Discussions, which are not enabled.
+
 ## [0.1.9] — 2026-12-04
 
 ### Fixed

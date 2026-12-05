@@ -1,0 +1,10 @@
+# Normalize line endings in the repo; check out with the platform default.
+* text=auto
+
+# cmd.exe needs CRLF in batch files, whatever the user's core.autocrlf says.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Vendored code: keep it out of GitHub's language stats and diffs.
+third_party/** linguist-vendored
+tools/imguipanel/imgui/** linguist-vendored
