@@ -1,7 +1,7 @@
 # Contributing
 
 Thanks for wanting to make BL2VR Enhanced better. This is a small, focused mod — contributions
-that respect the design rules below are welcome (issues, discussions, PRs).
+that respect the design rules below are welcome (issues and PRs).
 
 ## Ground rules
 
