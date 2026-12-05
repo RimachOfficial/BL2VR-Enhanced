@@ -1,6 +1,6 @@
 # BL2VR Enhanced
 
-**Two-handed virtual gunstock + motion smoothing for Borderlands 2 VR** — a dependency-free DLL-proxy mod that hooks the game at the runtime boundary. No game files are modified; uninstall is one click.
+**Two-handed virtual gunstock + motion smoothing for Borderlands 2 VR** — a self-contained DLL-proxy mod (nothing extra to install) that hooks the game at the runtime boundary. No game files are modified; uninstall is one click.
 
 [![Build](https://github.com/RimachOfficial/BL2VR-Enhanced/actions/workflows/build.yml/badge.svg)](https://github.com/RimachOfficial/BL2VR-Enhanced/actions/workflows/build.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
@@ -221,7 +221,7 @@ version / controller. There is a built-in helper:
 | Log analysis (`tools/analyze_log.ps1`) | PowerShell (no build) | `powershell -File tools\analyze_log.ps1` |
 | Unit tests (`tests\`) | MSVC, x64 | `tests\run_tests.bat` |
 
-MinHook is vendored under `third_party\minhook-master\` (BSD-3-Clause); ImGui (MIT) under
+MinHook is vendored under `third_party\minhook-master\` (BSD-2-Clause); ImGui (MIT) under
 `tools\imguipanel\imgui\`. No package manager needed. `tools\ovr_proxy_legacy\` is the abandoned
 first attempt at an Oculus-runtime proxy, kept as reference only.
 Verification steps after a build: [docs/TESTING.md](docs/TESTING.md).
@@ -259,8 +259,9 @@ Verification steps after a build: [docs/TESTING.md](docs/TESTING.md).
 ## Credits / prior art
 
 - Filtering: **One Euro filter** — Casiez, Roussel & Vogel, CHI 2012.
-- Hooking: [MinHook](https://github.com/TsudaKageyu/minhook) (BSD-3-Clause), vendored.
+- Hooking: [MinHook](https://github.com/TsudaKageyu/minhook) (BSD-2-Clause), vendored.
 - UI: [Dear ImGui](https://github.com/ocornut/imgui) (MIT), vendored.
+- Full license texts for both: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (the release zip includes it from the next release on).
 - Same class of tool as OpenVR-InputEmulator / gun-stock "motion compensation", but placed at the
   app boundary so it does not fight the runtime. I could not find an existing two-handed-grip mod
   for this game — that is "I couldn't find one", not a claim to be the first.
