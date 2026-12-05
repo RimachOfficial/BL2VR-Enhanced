@@ -12,8 +12,10 @@ on:
         required: false
         default: ''
 
+# Least privilege: every run (pull requests included) gets a read-only token.
+# Only the release job below asks for write access, and it only runs for releases.
 permissions:
-  contents: write   # lets the tag build attach files to its release
+  contents: read
 
 jobs:
   build:
@@ -37,6 +39,8 @@ jobs:
           Copy-Item openvr_proxy\build\openvr_api.dll dist\
           Copy-Item openvr_proxy\bl2vr_grip.ini  dist\
           Copy-Item tools\imguipanel\build\bl2vr_panel.exe dist\
+          Copy-Item THIRD_PARTY_NOTICES.md dist\
+          Copy-Item LICENSE dist\LICENSE.txt
           Get-ChildItem dist
 
       - name: Upload artifact
@@ -45,11 +49,25 @@ jobs:
           name: bl2vr-enhanced-win64
           path: dist/
 
-      # On a vX.Y.Z tag push, or a manual run with release_tag set: publish the GitHub
-      # release (creating the tag on this commit if needed). Title = first line of
-      # docs/releases/<tag>.md (without '# '), notes = the rest, plus a SHA-256 list.
+  # On a vX.Y.Z tag push, or a manual run with release_tag set: publish the GitHub
+  # release (creating the tag on this commit if needed). Title = first line of
+  # docs/releases/<tag>.md (without '# '), notes = the rest, plus a SHA-256 list.
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+    runs-on: windows-latest
+    permissions:
+      contents: write   # create the tag/release and attach files
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download build output
+        uses: actions/download-artifact@v4
+        with:
+          name: bl2vr-enhanced-win64
+          path: dist/
+
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
