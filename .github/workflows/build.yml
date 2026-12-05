@@ -40,16 +40,22 @@ jobs:
           name: bl2vr-enhanced-win64
           path: dist/
 
-      # On a vX.Y.Z tag: attach the zip + the 4 files to that tag's GitHub release
-      # (the release and its notes are written by hand first, as before).
-      - name: Attach files to the release
+      # On a vX.Y.Z tag: publish the GitHub release. Title = first line of
+      # docs/releases/<tag>.md (without '# '), notes = the rest, plus a SHA-256 list.
+      - name: Publish the release
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $tag = "${{ github.ref_name }}"
           Copy-Item tools\analyze_log.ps1 dist\
-          $zip = "BL2VR-Enhanced-${{ github.ref_name }}-win64.zip"
+          $zip = "BL2VR-Enhanced-$tag-win64.zip"
           Compress-Archive -Path dist\* -DestinationPath $zip
-          gh release upload ${{ github.ref_name }} $zip dist\analyze_log.ps1 dist\bl2vr_grip.ini dist\bl2vr_panel.exe dist\openvr_api.dll --clobber
-          Get-FileHash $zip, dist\* -Algorithm SHA256 | Format-Table Hash, Path -AutoSize
+          $files = @($zip, "dist\analyze_log.ps1", "dist\bl2vr_grip.ini", "dist\bl2vr_panel.exe", "dist\openvr_api.dll")
+          $lines = Get-Content "docs\releases\$tag.md" -Encoding utf8
+          $title = $lines[0] -replace '^#\s*', ''
+          $hashes = $files | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), (Split-Path $_ -Leaf) }
+          $body = (($lines | Select-Object -Skip 1) -join "`n").Trim() + "`n`n**SHA-256**`n``````n" + ($hashes -join "`n") + "`n``````n"
+          Set-Content notes.md $body -Encoding utf8
+          gh release create $tag @files --title $title --notes-file notes.md
